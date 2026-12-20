@@ -1,10 +1,23 @@
-import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
+import axios from 'axios';
+import type { AxiosError, InternalAxiosRequestConfig } from 'axios';
+
+const PROD_API_URL = 'https://arravali-ess.onrender.com/api';
+
+const isLocalUrl = (url?: string): boolean => !!url && /(localhost|127\.0\.0\.1)/i.test(url);
 
 const getBaseUrl = (): string => {
-  if (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+  const onLocalhost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+  if (onLocalhost) {
     return import.meta.env.VITE_LOCAL_API_URL || 'http://localhost:8000/api';
   }
-  return import.meta.env.VITE_API_URL || 'https://arravali-ess.onrender.com/api';
+
+  // Deployed site (Cloudflare): never talk to a localhost API, even if a
+  // build-time env var accidentally points there (that causes "Network Error").
+  const configured = import.meta.env.VITE_API_URL as string | undefined;
+  return configured && !isLocalUrl(configured) ? configured.replace(/\/$/, '') : PROD_API_URL;
 };
 
 const API_URL = getBaseUrl();
@@ -54,7 +67,10 @@ const getAuthToken = (): string | null => {
  */
 const httpClient = axios.create({
   baseURL: API_URL,
-  withCredentials: true,
+  // Auth uses Bearer tokens, not cookies.
+  withCredentials: false,
+  // Render's free tier can take ~30-60s to wake up on the first request.
+  timeout: 90000,
   headers: {
     'Content-Type': 'application/json',
     'Accept': 'application/json',
@@ -93,6 +109,14 @@ httpClient.interceptors.response.use(
       // We don't necessarily want to redirect automatically on every 401 
       // as some APIs might be called in the background or for guest users.
       // But we clear the tokens to be safe.
+    }
+
+    // No response at all = server unreachable / waking up / CORS blocked
+    if (!error.response) {
+      error.message = error.code === 'ECONNABORTED'
+        ? 'The server is taking too long to respond. Please try again in a moment.'
+        : 'Cannot reach the server. It may be starting up - please wait a few seconds and try again.';
+      return Promise.reject(error);
     }
 
     // Extract detailed error message

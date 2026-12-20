@@ -1,32 +1,41 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as authService from '../../services/auth.service';
 
 const GoogleCallback: React.FC = () => {
   const navigate = useNavigate();
+  // Google auth codes are single-use; React StrictMode runs effects twice in dev.
+  const started = useRef(false);
 
   useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+
     const handleCallback = async () => {
+      const params = new URLSearchParams(window.location.search);
+      const googleError = params.get('error');
+      if (googleError || !params.get('code')) {
+        navigate('/login', {
+          replace: true,
+          state: { error: 'Google sign in was cancelled or failed. Please try again.' },
+        });
+        return;
+      }
+
       try {
         const data = await authService.handleGoogleCallback(window.location.search);
-        
-        // Redirect to home page after successful authentication
-        navigate('/', { replace: true });
+        const u = data.user;
+        const isStaff = Boolean(
+          u?.is_admin || u?.role === 'admin' || u?.role === 'employee' ||
+          (Array.isArray(u?.permissions) && u.permissions.length > 0)
+        );
+        // Full reload so AuthContext picks up the freshly stored user.
+        window.location.replace(isStaff ? '/admin/dashboard' : '/');
       } catch (error: any) {
-        console.error('Google callback error full object:', error);
-        if (error.response) {
-            console.error('Response data:', error.response.data);
-            console.error('Response status:', error.response.status);
-            console.error('Response headers:', error.response.headers);
-        } else if (error.request) {
-            console.error('Request made but no response:', error.request);
-        } else {
-            console.error('Error message:', error.message);
-        }
-
-        navigate('/login', { 
-          replace: true, 
-          state: { error: error.message || 'Google login failed. Please try again.' } 
+        console.error('Google callback error:', error);
+        navigate('/login', {
+          replace: true,
+          state: { error: error.message || 'Google login failed. Please try again.' },
         });
       }
     };
